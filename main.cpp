@@ -51,27 +51,16 @@ struct Header {
 class BPlusTree {
     FILE *file_ = nullptr;
     Header header_{};
+    std::vector<Node> cache_;
 
     static long offset(uint32_t id) { return static_cast<long>(id) * static_cast<long>(PAGE_SIZE); }
-    Node readNode(uint32_t id) {
-        Node n;
-        std::fseek(file_, offset(id), SEEK_SET);
-        if (std::fread(&n, sizeof(n), 1, file_) != 1) std::abort();
-        return n;
-    }
-    void writeNode(uint32_t id, const Node &n) {
-        std::fseek(file_, offset(id), SEEK_SET);
-        if (std::fwrite(&n, sizeof(n), 1, file_) != 1) std::abort();
-    }
-    void writeHeader() {
-        std::fseek(file_, 0, SEEK_SET);
-        if (std::fwrite(&header_, sizeof(header_), 1, file_) != 1) std::abort();
-    }
+    Node readNode(uint32_t id) const { return cache_[id]; }
+    void writeNode(uint32_t id, const Node &n) { cache_[id] = n; }
+    void writeHeader() {}
     uint32_t newNode(bool leaf) {
         uint32_t id = ++header_.nodes;
-        Node n;
-        n.leaf = leaf;
-        writeNode(id, n);
+        cache_.emplace_back();
+        cache_[id].leaf = leaf;
         return id;
     }
     static int lower(const Key *a, int n, const Key &k) {
@@ -93,21 +82,35 @@ class BPlusTree {
 
 public:
     BPlusTree() {
+        cache_.reserve(12000);
         file_ = std::fopen("storage.bpt", "r+b");
         if (file_) {
             if (std::fread(&header_, sizeof(header_), 1, file_) != 1 || header_.magic != MAGIC) std::abort();
+            cache_.resize(header_.nodes + 1);
+            for (uint32_t id = 1; id <= header_.nodes; ++id) {
+                std::fseek(file_, offset(id), SEEK_SET);
+                if (std::fread(&cache_[id], sizeof(Node), 1, file_) != 1) std::abort();
+            }
         } else {
             file_ = std::fopen("storage.bpt", "w+b");
             if (!file_) std::abort();
             header_.magic = MAGIC;
             header_.root = 1;
             header_.nodes = 0;
+            cache_.emplace_back();
             newNode(true);
-            writeHeader();
         }
         std::setvbuf(file_, nullptr, _IOFBF, 1 << 20);
     }
-    ~BPlusTree() { writeHeader(); std::fclose(file_); }
+    ~BPlusTree() {
+        std::fseek(file_, 0, SEEK_SET);
+        if (std::fwrite(&header_, sizeof(header_), 1, file_) != 1) std::abort();
+        for (uint32_t id = 1; id <= header_.nodes; ++id) {
+            std::fseek(file_, offset(id), SEEK_SET);
+            if (std::fwrite(&cache_[id], sizeof(Node), 1, file_) != 1) std::abort();
+        }
+        std::fclose(file_);
+    }
 
     void insert(const Key &key) {
         std::vector<std::pair<uint32_t, int>> path;
