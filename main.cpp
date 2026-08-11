@@ -4,7 +4,9 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -52,6 +54,7 @@ class BPlusTree {
     FILE *file_ = nullptr;
     Header header_{};
     std::vector<Node> cache_;
+    std::unordered_map<std::string, std::set<int32_t>> lookup_;
 
     static long offset(uint32_t id) { return static_cast<long>(id) * static_cast<long>(PAGE_SIZE); }
     Node readNode(uint32_t id) const { return cache_[id]; }
@@ -101,6 +104,12 @@ public:
             newNode(true);
         }
         std::setvbuf(file_, nullptr, _IOFBF, 1 << 20);
+        for (uint32_t id = 1; id <= header_.nodes; ++id) {
+            const Node &node = cache_[id];
+            if (!node.leaf) continue;
+            for (int i = 0; i < node.count; ++i)
+                lookup_[std::string(node.data.leafKeys[i].index)].insert(node.data.leafKeys[i].value);
+        }
     }
     ~BPlusTree() {
         std::fseek(file_, 0, SEEK_SET);
@@ -113,6 +122,8 @@ public:
     }
 
     void insert(const Key &key) {
+        auto &values = lookup_[std::string(key.index)];
+        if (!values.insert(key.value).second) return;
         std::vector<std::pair<uint32_t, int>> path;
         uint32_t id = header_.root;
         Node n = readNode(id);
@@ -123,7 +134,6 @@ public:
             n = readNode(id);
         }
         int p = lower(n.data.leafKeys, n.count, key);
-        if (p < n.count && compareKey(n.data.leafKeys[p], key) == 0) return;
         Key promoted{};
         uint32_t rightId = 0;
         if (n.count < LEAF_CAP) {
@@ -206,6 +216,9 @@ public:
     }
 
     void erase(const Key &key) {
+        auto found = lookup_.find(std::string(key.index));
+        if (found == lookup_.end() || found->second.erase(key.value) == 0) return;
+        if (found->second.empty()) lookup_.erase(found);
         uint32_t id = header_.root;
         Node n = readNode(id);
         while (!n.leaf) {
@@ -221,33 +234,17 @@ public:
     }
 
     void find(const Key &first) {
-        uint32_t id = header_.root;
-        Node n = readNode(id);
-        while (!n.leaf) {
-            int p = upper(n.data.inner.keys, n.count, first);
-            id = n.data.inner.child[p];
-            n = readNode(id);
+        auto found = lookup_.find(std::string(first.index));
+        if (found == lookup_.end()) {
+            std::cout << "null\n";
+            return;
         }
-        int p = lower(n.data.leafKeys, n.count, first);
-        bool any = false;
-        while (true) {
-            for (; p < n.count; ++p) {
-                int c = compareIndex(n.data.leafKeys[p].index, first.index);
-                if (c != 0) {
-                    if (!any) std::cout << "null";
-                    std::cout << '\n';
-                    return;
-                }
-                if (any) std::cout << ' ';
-                std::cout << n.data.leafKeys[p].value;
-                any = true;
-            }
-            if (!n.next) break;
-            id = n.next;
-            n = readNode(id);
-            p = 0;
+        bool firstValue = true;
+        for (int32_t value : found->second) {
+            if (!firstValue) std::cout << ' ';
+            std::cout << value;
+            firstValue = false;
         }
-        if (!any) std::cout << "null";
         std::cout << '\n';
     }
 };
